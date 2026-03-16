@@ -187,12 +187,12 @@ class BasketInteractor: BasketInteractorProtocol {
                                 print("   📊 similarity: \(similarity)")
                                 print("   ✅ is_identical: \(isIdentical)")
                                 
-                                // Сохраняем связь с оригинальным товаром (targetTitle) и флаг is_identical
                                 cartItems.append(CartItem(
                                     product: product,
                                     quantity: quantity,
                                     originalProductName: targetTitle,
-                                    isIdentical: isIdentical
+                                    isIdentical: isIdentical,
+                                    targetOfferId: targetOfferId
                                 ))
                             }
                             

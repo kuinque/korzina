@@ -248,39 +248,21 @@ struct ProductViewModel {
 struct CartItem {
     let product: ProductViewModel
     var quantity: Int
-    var originalProductName: String? = nil // Название оригинального товара (для замен в других магазинах)
-    var isIdentical: Bool = false // Флаг, указывающий, что товар идентичен оригинальному (is_identical из API)
+    var originalProductName: String? = nil
+    var isIdentical: Bool = false
+    /// offer_id оригинального товара из основной корзины (связь кэш → основная корзина)
+    var targetOfferId: Int? = nil
     
     var totalPrice: Double {
         return product.price * Double(quantity)
     }
     
-    // Проверяет, соответствует ли этот товар указанному названию (учитывая замены)
     func matchesProduct(named name: String) -> Bool {
         let nameLower = name.lowercased()
         let productNameLower = product.name.lowercased()
-        let originalLower = originalProductName?.lowercased()
         
-        // Проверяем прямое совпадение
-        if productNameLower == nameLower {
-            return true
-        }
-        
-        // Проверяем совпадение с оригинальным названием
-        if let original = originalLower, original == nameLower {
-            return true
-        }
-        
-        // Проверяем частичное совпадение
-        if productNameLower.contains(nameLower) || nameLower.contains(productNameLower) {
-            return true
-        }
-        
-        if let original = originalLower {
-            if original.contains(nameLower) || nameLower.contains(original) {
-                return true
-            }
-        }
+        if productNameLower == nameLower { return true }
+        if let original = originalProductName?.lowercased(), original == nameLower { return true }
         
         return false
     }

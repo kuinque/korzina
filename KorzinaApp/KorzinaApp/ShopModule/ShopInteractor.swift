@@ -413,28 +413,34 @@ class ShopInteractor: ShopInteractorProtocol {
         
         let task = session.dataTask(with: request) { [weak self] data, response, error in
             guard let self = self else { return }
-            defer { self.isLoading = false }
             
-            if let error = error as NSError?, error.code == NSURLErrorCancelled { return }
+            if let error = error as NSError?, error.code == NSURLErrorCancelled {
+                self.isLoading = false
+                return
+            }
             
             guard self.currentCategory == expectedCategory else {
+                self.isLoading = false
                 DispatchQueue.main.async { self.presenter?.didFinishLoading() }
                 return
             }
             
             if let error = error {
+                self.isLoading = false
                 print("❌ Fetch error: \(error)")
                 DispatchQueue.main.async { self.presenter?.didFailLoading(error: error.localizedDescription) }
                 return
             }
             
             guard let data = data else {
+                self.isLoading = false
                 DispatchQueue.main.async { self.presenter?.didFailLoading(error: "No data") }
                 return
             }
             
             self.parsingQueue.async {
                 guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    self.isLoading = false
                     DispatchQueue.main.async { self.presenter?.didFailLoading(error: "Parse error") }
                     return
                 }
@@ -450,6 +456,7 @@ class ShopInteractor: ShopInteractorProtocol {
                 print("📦 '\(name)' offset=\(offset): received \(offersArray.count) offers, hasMore=\(self.hasMore)")
                 
                 DispatchQueue.main.async {
+                    self.isLoading = false
                     guard self.currentCategory == expectedCategory else {
                         self.presenter?.didFinishLoading()
                         return

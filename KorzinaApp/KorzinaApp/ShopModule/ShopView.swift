@@ -791,8 +791,18 @@ class ShopView: UIViewController {
         let previousCount = self.products.count
         
         if isAppendingProducts {
-            self.products.append(contentsOf: products)
-            if previousCount > 0 && !products.isEmpty {
+            // Фильтруем дубликаты по offerId
+            let existingIds = Set(self.products.compactMap { $0.offerId })
+            let unique = products.filter { p in
+                guard let id = p.offerId else { return true }
+                return !existingIds.contains(id)
+            }
+            guard !unique.isEmpty else {
+                isAppendingProducts = false
+                return
+            }
+            self.products.append(contentsOf: unique)
+            if previousCount > 0 {
                 let indexPaths = (previousCount..<self.products.count).map { IndexPath(item: $0, section: 0) }
                 productsCollectionView.performBatchUpdates({
                     productsCollectionView.insertItems(at: indexPaths)

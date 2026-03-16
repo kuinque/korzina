@@ -1402,7 +1402,50 @@ extension BasketView: UITableViewDataSource, UITableViewDelegate {
         closeButton.addTarget(self, action: #selector(closeAlternativesPopup), for: .touchUpInside)
         containerView.addSubview(closeButton)
 
-        // ScrollView
+        // Фиксированная верхняя часть (не скроллится)
+        var fixedBottomAnchor = titleLabel.bottomAnchor
+        var fixedBottomOffset: CGFloat = 12
+
+        NSLayoutConstraint.activate([
+            titleLabel.topAnchor.constraint(equalTo: containerView.topAnchor, constant: 16),
+            titleLabel.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 16),
+            titleLabel.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: -8),
+
+            closeButton.topAnchor.constraint(equalTo: containerView.topAnchor, constant: 12),
+            closeButton.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -12),
+            closeButton.widthAnchor.constraint(equalToConstant: 30),
+            closeButton.heightAnchor.constraint(equalToConstant: 30),
+        ])
+
+        // 1. Карточка оригинального товара (фиксированная, не скроллится)
+        if let original = originalCartItem {
+            let originalCard = createOriginalProductCard(cartItem: original)
+            containerView.addSubview(originalCard)
+            NSLayoutConstraint.activate([
+                originalCard.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 12),
+                originalCard.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 12),
+                originalCard.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -12),
+            ])
+            fixedBottomAnchor = originalCard.bottomAnchor
+            fixedBottomOffset = 37
+        }
+
+        // 2. Подпись "Мы подобрали альтернативы" (фиксированная)
+        let subLabel = UILabel()
+        subLabel.text = "Мы подобрали альтернативы"
+        subLabel.font = UIFont.onestSemibold(size: 17)
+        subLabel.textAlignment = .center
+        subLabel.textColor = UIColor(hex: "FF6C02") ?? .systemOrange
+        subLabel.translatesAutoresizingMaskIntoConstraints = false
+        containerView.addSubview(subLabel)
+
+        NSLayoutConstraint.activate([
+            subLabel.topAnchor.constraint(equalTo: fixedBottomAnchor, constant: fixedBottomOffset),
+            subLabel.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 12),
+            subLabel.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -12),
+        ])
+
+        // ScrollView — только для карточек альтернатив
         let scrollView = UIScrollView()
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.showsVerticalScrollIndicator = true
@@ -1415,16 +1458,7 @@ extension BasketView: UITableViewDataSource, UITableViewDelegate {
         scrollView.addSubview(stackView)
 
         NSLayoutConstraint.activate([
-            titleLabel.topAnchor.constraint(equalTo: containerView.topAnchor, constant: 16),
-            titleLabel.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 16),
-            titleLabel.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: -8),
-
-            closeButton.topAnchor.constraint(equalTo: containerView.topAnchor, constant: 12),
-            closeButton.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -12),
-            closeButton.widthAnchor.constraint(equalToConstant: 30),
-            closeButton.heightAnchor.constraint(equalToConstant: 30),
-
-            scrollView.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 12),
+            scrollView.topAnchor.constraint(equalTo: subLabel.bottomAnchor, constant: 12),
             scrollView.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 12),
             scrollView.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -12),
             scrollView.bottomAnchor.constraint(equalTo: containerView.bottomAnchor, constant: -16),
@@ -1435,23 +1469,6 @@ extension BasketView: UITableViewDataSource, UITableViewDelegate {
             stackView.bottomAnchor.constraint(equalTo: scrollView.bottomAnchor),
             stackView.widthAnchor.constraint(equalTo: scrollView.widthAnchor)
         ])
-
-        // 1. Карточка оригинального товара (без кнопки)
-        if let original = originalCartItem {
-            let originalCard = createOriginalProductCard(cartItem: original)
-            stackView.addArrangedSubview(originalCard)
-            // Отступ 37pt между оригинальным товаром и подписью
-            stackView.setCustomSpacing(37, after: originalCard)
-        }
-
-        // 2. Подпись "Мы подобрали альтернативы"
-        let subLabel = UILabel()
-        subLabel.text = "Мы подобрали альтернативы"
-        subLabel.font = UIFont.onestSemibold(size: 17)
-        subLabel.textAlignment = .center
-        subLabel.textColor = UIColor(hex: "FF6C02") ?? .systemOrange
-        subLabel.translatesAutoresizingMaskIntoConstraints = false
-        stackView.addArrangedSubview(subLabel)
 
         // Коллекция всех карточек для управления состоянием выбора
         var allCardRefs: [(cardView: UIView, button: UIButton)] = []
@@ -1553,7 +1570,7 @@ extension BasketView: UITableViewDataSource, UITableViewDelegate {
         cardView.addSubview(nameLabel)
 
         let priceLabel = UILabel()
-        priceLabel.text = String(format: "%.0f₽", cartItem.totalPrice)
+        priceLabel.text = String(format: "%.0f₽", cartItem.product.price)
         priceLabel.font = UIFont.onestMedium(size: 14)
         priceLabel.textColor = UIColor(hex: "5FAF2D") ?? .systemGreen
         priceLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -1696,23 +1713,20 @@ extension BasketView: UITableViewDataSource, UITableViewDelegate {
         
         print("🔄 Replacing \(item.product.name) with \(newProduct.name) in \(shopName)")
         
-        // Обновляем товар в кэше
         var cachedCarts = CartManager.shared.getCachedShopCarts()
         if var cart = cachedCarts.first(where: { $0.shopName == shopName }),
-           let index = cart.items.firstIndex(where: { $0.product.name == item.product.name }) {
+           let index = cart.items.firstIndex(where: { $0.product.name == item.product.name || $0.targetOfferId == item.targetOfferId }) {
             
-            // Сохраняем количество, оригинальное название и флаг isIdentical
             let quantity = cart.items[index].quantity
             let originalName = cart.items[index].originalProductName ?? item.product.name
-            let isIdentical = cart.items[index].isIdentical
+            let savedTargetOfferId = cart.items[index].targetOfferId
             
-            // Создаем новый CartItem с заменой
-            // При замене через альтернативу новый товар не может быть идентичным
             let newItem = CartItem(
                 product: newProduct,
                 quantity: quantity,
                 originalProductName: originalName,
-                isIdentical: false // Замененный товар всегда не идентичен
+                isIdentical: false,
+                targetOfferId: savedTargetOfferId
             )
             
             cart.items[index] = newItem
@@ -1722,67 +1736,85 @@ extension BasketView: UITableViewDataSource, UITableViewDelegate {
             print("✅ Replaced product in \(shopName)")
         }
         
-        // Перезагружаем товары
         loadSelectedShopItems()
-        
-        // Обновляем карточки
         redrawComparisonCards()
     }
     
+    /// Определяет offerId оригинального товара из основной корзины для данного item
+    private func resolveMainCartOfferId(for item: CartItem) -> Int? {
+        // Если это товар из основной корзины — его offerId и есть ключ
+        if item.targetOfferId == nil {
+            return item.product.offerId
+        }
+        // Если это товар из кэшированной корзины — targetOfferId указывает на основную корзину
+        return item.targetOfferId
+    }
+    
     private func removeItemFromSelectedShop(item: CartItem) {
-        // Определяем имя для поиска (оригинальное или текущее)
-        let searchName = item.originalProductName ?? item.product.name
-        print("🗑️ Removing item: \(item.product.name) (original: \(searchName)) from ALL shops")
+        let mainOfferId = resolveMainCartOfferId(for: item)
+        print("🗑️ Removing item: '\(item.product.name)' mainOfferId=\(mainOfferId ?? -1)")
         
         // Удаляем из основной корзины
-        CartManager.shared.updateCartQuantity(product: item.product, quantity: 0)
+        let mainCartItems = CartManager.shared.getAllCartItems()
+        if let mainItem = mainCartItems.first(where: { $0.product.offerId == mainOfferId }) {
+            CartManager.shared.updateCartQuantity(product: mainItem.product, quantity: 0)
+            print("✅ Removed from main cart: \(mainItem.product.name)")
+        } else if let mainItem = mainCartItems.first(where: { $0.product.name == item.product.name }) {
+            CartManager.shared.updateCartQuantity(product: mainItem.product, quantity: 0)
+            print("✅ Removed from main cart (by name): \(mainItem.product.name)")
+        }
         
-        // Удаляем похожий товар из ВСЕХ кэшированных магазинов
+        // Удаляем из ВСЕХ кэшированных магазинов по targetOfferId
         let cachedCarts = CartManager.shared.getCachedShopCarts()
         for var cart in cachedCarts {
-            // Ищем товар используя метод matchesProduct
-            if let index = cart.items.firstIndex(where: { $0.matchesProduct(named: searchName) }) {
+            if let index = cart.items.firstIndex(where: {
+                $0.targetOfferId == mainOfferId && mainOfferId != nil
+                    || $0.product.offerId == item.product.offerId && item.product.offerId != nil
+                    || $0.product.name == item.product.name
+            }) {
+                let removedName = cart.items[index].product.name
                 cart.items.remove(at: index)
                 cart.totalPrice = cart.items.reduce(0) { $0 + $1.totalPrice }
                 cart.productsFound = cart.items.count
                 CartManager.shared.updateCachedCart(shopName: cart.shopName, cart: cart)
-                print("✅ Removed from \(cart.shopName), remaining: \(cart.items.count) items")
+                print("✅ Removed '\(removedName)' from \(cart.shopName)")
             }
         }
         
-        // Перезагружаем товары
         loadSelectedShopItems()
-        
-        // Обновляем карточки
         redrawComparisonCards()
     }
     
     private func updateItemQuantityInSelectedShop(item: CartItem, quantity: Int) {
-        // Определяем имя для поиска (оригинальное или текущее)
-        let searchName = item.originalProductName ?? item.product.name
-        print("📝 Updating quantity: \(item.product.name) (original: \(searchName)) to \(quantity) in ALL shops")
+        let mainOfferId = resolveMainCartOfferId(for: item)
+        print("📝 Updating quantity: '\(item.product.name)' to \(quantity), mainOfferId=\(mainOfferId ?? -1)")
         
         // Обновляем в основной корзине
+        let mainCartItems = CartManager.shared.getAllCartItems()
+        if let mainItem = mainCartItems.first(where: { $0.product.offerId == mainOfferId }) {
+            CartManager.shared.updateCartQuantity(product: mainItem.product, quantity: quantity)
+        } else {
             CartManager.shared.updateCartQuantity(product: item.product, quantity: quantity)
+        }
         
-        // Обновляем количество похожего товара во ВСЕХ кэшированных магазинах
+        // Обновляем количество во ВСЕХ кэшированных магазинах
         let cachedCarts = CartManager.shared.getCachedShopCarts()
         for var cart in cachedCarts {
-            // Ищем товар используя метод matchesProduct
-            if let index = cart.items.firstIndex(where: { $0.matchesProduct(named: searchName) }) {
+            if let index = cart.items.firstIndex(where: {
+                $0.targetOfferId == mainOfferId && mainOfferId != nil
+                    || $0.product.offerId == item.product.offerId && item.product.offerId != nil
+                    || $0.product.name == item.product.name
+            }) {
                 var updatedItem = cart.items[index]
                 updatedItem.quantity = quantity
                 cart.items[index] = updatedItem
                 cart.totalPrice = cart.items.reduce(0) { $0 + $1.totalPrice }
                 CartManager.shared.updateCachedCart(shopName: cart.shopName, cart: cart)
-                print("✅ Updated \(cart.shopName): \(cart.items.count) items, total: \(cart.totalPrice) ₽")
+                print("✅ Updated \(cart.shopName): qty=\(quantity)")
             }
         }
         
-        // Перезагружаем товары
         loadSelectedShopItems()
-        
-        // Обновляем карточки с новыми ценами
         redrawComparisonCards()
     }
     
