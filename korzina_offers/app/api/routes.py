@@ -2,7 +2,7 @@
 FastAPI роуты
 """
 from fastapi import APIRouter, HTTPException, Query
-from typing import Optional
+from typing import Optional, Dict, Any
 
 from app.models import (
     SearchRequest,
@@ -519,6 +519,213 @@ async def get_offer_similar(
         }
     except Exception as e:
         logger.error(f"Error finding similar offers: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail="Internal server error"
+        )
+
+
+@router.get(
+    "/categories",
+    summary="Получить список категорий",
+    description="Получить список всех уникальных категорий с количеством офферов в каждой"
+)
+async def get_categories():
+    """Получить список всех категорий"""
+    try:
+        all_offers = cache_manager.get_all_offers()
+        
+        categories_count: Dict[str, int] = {}
+        
+        for offer in all_offers:
+            category_name = offer.get("category_name")
+            
+            if category_name:
+                if category_name not in categories_count:
+                    categories_count[category_name] = 0
+                categories_count[category_name] += 1
+        
+        categories_list = [
+            {"category_name": name, "offers_count": count}
+            for name, count in sorted(
+                categories_count.items(),
+                key=lambda x: x[1],
+                reverse=True
+            )
+        ]
+        
+        return {
+            "status": "success",
+            "total_categories": len(categories_list),
+            "categories": categories_list
+        }
+        
+    except Exception as e:
+        logger.error(f"Error getting categories: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail="Internal server error"
+        )
+
+
+@router.get(
+    "/subcategories",
+    summary="Получить список подкатегорий",
+    description="Получить список всех уникальных подкатегорий с количеством офферов в каждой. Можно фильтровать по категории."
+)
+async def get_subcategories(
+    category: Optional[str] = Query(None, description="Фильтр по категории")
+):
+    """Получить список всех подкатегорий"""
+    try:
+        all_offers = cache_manager.get_all_offers()
+        
+        subcategories_data: Dict[str, Dict[str, Any]] = {}
+        
+        for offer in all_offers:
+            if category and offer.get("category_name") != category:
+                continue
+            
+            subcategory_name = offer.get("subcategory")
+            category_name = offer.get("category_name")
+            
+            if subcategory_name:
+                if subcategory_name not in subcategories_data:
+                    subcategories_data[subcategory_name] = {
+                        "subcategory_name": subcategory_name,
+                        "category_name": category_name,
+                        "offers_count": 0
+                    }
+                subcategories_data[subcategory_name]["offers_count"] += 1
+        
+        subcategories_list = sorted(
+            subcategories_data.values(),
+            key=lambda x: x["offers_count"],
+            reverse=True
+        )
+        
+        return {
+            "status": "success",
+            "category_filter": category,
+            "total_subcategories": len(subcategories_list),
+            "subcategories": subcategories_list
+        }
+        
+    except Exception as e:
+        logger.error(f"Error getting subcategories: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail="Internal server error"
+        )
+
+
+@router.get(
+    "/category/{category_name}/offers",
+    summary="Получить офферы категории",
+    description="Получить все офферы указанной категории с пагинацией"
+)
+async def get_category_offers(
+    category_name: str,
+    limit: int = Query(50, description="Количество офферов на странице", ge=1, le=200),
+    offset: int = Query(0, description="Смещение для пагинации", ge=0),
+    seller: Optional[str] = Query(None, description="Фильтр по продавцу")
+):
+    """Получить все офферы указанной категории"""
+    try:
+        all_offers = cache_manager.get_all_offers()
+        
+        category_offers = [
+            o for o in all_offers
+            if o.get("category_name") == category_name
+        ]
+        
+        if not category_offers:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Category '{category_name}' not found or has no offers"
+            )
+        
+        if seller:
+            category_offers = [
+                o for o in category_offers
+                if o.get("seller_name") == seller
+            ]
+        
+        total = len(category_offers)
+        paginated_offers = category_offers[offset:offset + limit]
+        
+        return {
+            "status": "success",
+            "category_name": category_name,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "count": len(paginated_offers),
+            "offers": [offer_to_response(o) for o in paginated_offers]
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting category offers: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail="Internal server error"
+        )
+
+
+@router.get(
+    "/subcategory/{subcategory_name}/offers",
+    summary="Получить офферы подкатегории",
+    description="Получить все офферы указанной подкатегории с пагинацией"
+)
+async def get_subcategory_offers(
+    subcategory_name: str,
+    limit: int = Query(50, description="Количество офферов на странице", ge=1, le=200),
+    offset: int = Query(0, description="Смещение для пагинации", ge=0),
+    seller: Optional[str] = Query(None, description="Фильтр по продавцу")
+):
+    """Получить все офферы указанной подкатегории"""
+    try:
+        all_offers = cache_manager.get_all_offers()
+        
+        subcategory_offers = [
+            o for o in all_offers
+            if o.get("subcategory") == subcategory_name
+        ]
+        
+        if not subcategory_offers:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Subcategory '{subcategory_name}' not found or has no offers"
+            )
+        
+        if seller:
+            subcategory_offers = [
+                o for o in subcategory_offers
+                if o.get("seller_name") == seller
+            ]
+        
+        category_name = subcategory_offers[0].get("category_name") if subcategory_offers else None
+        
+        total = len(subcategory_offers)
+        paginated_offers = subcategory_offers[offset:offset + limit]
+        
+        return {
+            "status": "success",
+            "subcategory_name": subcategory_name,
+            "category_name": category_name,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "count": len(paginated_offers),
+            "offers": [offer_to_response(o) for o in paginated_offers]
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting subcategory offers: {e}")
         raise HTTPException(
             status_code=500,
             detail="Internal server error"

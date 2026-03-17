@@ -1,24 +1,119 @@
 """
 Сервис для поиска магазинов
 """
-from typing import List, Dict, Any, Optional
+import re
+from typing import List, Dict, Any, Optional, Set
 from rapidfuzz import fuzz
 from app.database.client import cache_manager
 from app.services.product_service import ProductService
 from app.models import ShopSolution, ProductMatch, SearchRequest, MatchType, offer_to_response
 from app.config import config
 from app.core.logger import get_logger
-from app.core.constants import FUZZY_THRESHOLDS, FUZZY_WEIGHTS
+from app.core.constants import FUZZY_THRESHOLDS, FUZZY_WEIGHTS, MINIMUM_ACCEPTABLE_SIMILARITY
 from app.services.title_normalizer import normalize_title
 
 logger = get_logger(__name__)
+
+# Словарь обязательных ключевых слов для альтернатив
+# Если оригинальный товар содержит эти слова, альтернатива тоже должна их содержать
+REQUIRED_KEYWORDS = {
+    # Диетические ограничения
+    "без сахара": [r"без\s*сахар", r"sugar\s*free", r"бессахарн"],
+    "безлактозное": [r"безлактозн", r"без\s*лактоз", r"lactose\s*free"],
+    "без глютена": [r"без\s*глютен", r"безглютенов", r"gluten\s*free"],
+    "без лактозы": [r"без\s*лактоз", r"безлактозн"],
+    "без гмо": [r"без\s*гмо", r"non\s*gmo"],
+    "веганский": [r"веган", r"vegan", r"растительн"],
+    "вегетарианский": [r"вегетариан", r"vegetarian"],
+    "постный": [r"постн", r"постов"],
+    "диетический": [r"диетическ", r"diet"],
+    "низкокалорийный": [r"низкокалорийн", r"low\s*calorie", r"лайт", r"light"],
+    "обезжиренный": [r"обезжирен", r"0%\s*жир", r"fat\s*free"],
+    
+    # Для детей
+    "детское": [r"детск", r"для\s*детей", r"baby", r"kids"],
+    "детский": [r"детск", r"для\s*детей"],
+    
+    # Органическое/натуральное
+    "органический": [r"органическ", r"organic", r"био", r"bio"],
+    "натуральный": [r"натуральн", r"natural"],
+    "фермерский": [r"фермерск", r"farm"],
+    
+    # Жирность молочных продуктов ((?<![\d.,]) - перед цифрой не должно быть цифры, точки или запятой)
+    "0%": [r"(?<![\d.,])0\s*%", r"(?<![\d.,])0[,.]0\s*%"],
+    "1%": [r"(?<![\d.,])1\s*%", r"(?<![\d.,])1[,.]0\s*%"],
+    "1.5%": [r"(?<![\d.,])1[,.]5\s*%"],
+    "2%": [r"(?<![\d.,])2\s*%", r"(?<![\d.,])2[,.]0\s*%"],
+    "2.5%": [r"(?<![\d.,])2[,.]5\s*%"],
+    "3.2%": [r"(?<![\d.,])3[,.]2\s*%"],
+    "4%": [r"(?<![\d.,])4\s*%", r"(?<![\d.,])4[,.]0\s*%"],
+    "6%": [r"(?<![\d.,])6\s*%"],
+    "9%": [r"(?<![\d.,])9\s*%"],
+    
+    # Типы продуктов
+    "безалкогольное": [r"безалкогольн", r"б/а", r"non\s*alcohol"],
+    "цельнозерновой": [r"цельнозернов", r"whole\s*grain"],
+    "бездрожжевой": [r"бездрожжев", r"без\s*дрожж"],
+}
 
 
 class ShopSearchService:
     """Сервис для поиска оптимального магазина"""
 
+    # Минимальное количество альтернатив с жёсткими ограничениями,
+    # после которого добавляем альтернативы без ограничений
+    MIN_STRICT_ALTERNATIVES = 5
+
     def __init__(self):
         self.product_service = ProductService()
+        self._compiled_keywords = self._compile_keyword_patterns()
+
+    def _compile_keyword_patterns(self) -> Dict[str, List[re.Pattern]]:
+        """Скомпилировать regex паттерны для ключевых слов"""
+        compiled = {}
+        for keyword, patterns in REQUIRED_KEYWORDS.items():
+            compiled[keyword] = [
+                re.compile(pattern, re.IGNORECASE) for pattern in patterns
+            ]
+        return compiled
+
+    def _extract_required_keywords(self, title: str) -> Set[str]:
+        """
+        Извлечь обязательные ключевые слова из названия товара.
+        
+        Args:
+            title: Название товара
+            
+        Returns:
+            Множество найденных ключевых слов
+        """
+        found_keywords = set()
+        title_lower = title.lower()
+        
+        for keyword, patterns in self._compiled_keywords.items():
+            for pattern in patterns:
+                if pattern.search(title_lower):
+                    found_keywords.add(keyword)
+                    break
+        
+        return found_keywords
+
+    def _product_has_required_keywords(self, product_title: str, required_keywords: Set[str]) -> bool:
+        """
+        Проверить, содержит ли товар все обязательные ключевые слова.
+        
+        Args:
+            product_title: Название товара для проверки
+            required_keywords: Множество обязательных ключевых слов
+            
+        Returns:
+            True если товар содержит все ключевые слова
+        """
+        if not required_keywords:
+            return True
+        
+        product_keywords = self._extract_required_keywords(product_title)
+        return required_keywords.issubset(product_keywords)
 
     def find_cheapest_shop(self, search_request: SearchRequest) -> Optional[ShopSolution]:
         """
@@ -68,7 +163,11 @@ class ShopSearchService:
 
     def find_alternatives_for_offers(self, offer_ids: List[int]) -> Dict[str, List[Dict[str, Any]]]:
         """
-        Найти альтернативные предложения для списка офферов по всем магазинам
+        Найти альтернативные предложения для списка офферов по всем магазинам.
+        
+        Использует жёсткие ограничения по ключевым словам (без сахара, безлактозное и т.д.).
+        Если с ограничениями найдено < MIN_STRICT_ALTERNATIVES альтернатив,
+        добавляет альтернативы без ограничений до нужного количества.
         """
         logger.info(f"=== ALTERNATIVES SEARCH START ===")
         logger.info(f"Searching alternatives for offers: {offer_ids}")
@@ -78,18 +177,18 @@ class ShopSearchService:
         # Находим исходные офферы
         selected_offers_map: Dict[int, Dict[str, Any]] = {}
         for offer in all_offers:
-            offer_id = offer.get("offer_id")
-            if offer_id in offer_ids and offer_id not in selected_offers_map:
-                selected_offers_map[offer_id] = offer
+            oid = offer.get("offer_id")
+            if oid in offer_ids and oid not in selected_offers_map:
+                selected_offers_map[oid] = offer
 
-        missing_ids = [offer_id for offer_id in offer_ids if offer_id not in selected_offers_map]
+        missing_ids = [oid for oid in offer_ids if oid not in selected_offers_map]
         if missing_ids:
             raise ValueError(f"Offers not found: {missing_ids}")
 
         target_offers = [
-            selected_offers_map[offer_id]
-            for offer_id in offer_ids
-            if offer_id in selected_offers_map
+            selected_offers_map[oid]
+            for oid in offer_ids
+            if oid in selected_offers_map
         ]
         logger.info(f"Target offers loaded: {len(target_offers)}")
 
@@ -112,43 +211,87 @@ class ShopSearchService:
                 target_category_num = target.get("category_code")
                 target_price = self._normalize_price(target.get("price"))
                 target_id = target.get("offer_id")
-                target_tags = target.get("tags") or []  # <-- ИЗВЛЕКАЕМ ТЕГИ
 
                 search_query = self._extract_key_words(target_title)
+                
+                # Извлекаем обязательные ключевые слова из оригинального товара
+                required_keywords = self._extract_required_keywords(target_title)
 
                 logger.info(f"  [{idx}/{len(target_offers)}] Target: '{target_title[:60]}...'")
                 logger.info(f"    Extracted keywords: '{search_query}'")
-                logger.info(f"    Target tags: {target_tags}")  # <-- ЛОГИРУЕМ ТЕГИ
+                logger.info(f"    Required keywords: {required_keywords}")
 
-                # ФИЛЬТРУЕМ товары магазина по тегам исходного оффера
-                if target_tags:
-                    filtered_shop_products = {
-                        offer_id: product
-                        for offer_id, product in seller_data["offers"].items()
-                        if self._has_matching_tag(product, target_tags)
-                    }
-                    logger.info(
-                        f"    Filtered by tags: {len(filtered_shop_products)} products (was {len(seller_data['offers'])})")
-                else:
-                    filtered_shop_products = seller_data["offers"]
-
-                # Ищем лучший вариант среди ОТФИЛЬТРОВАННЫХ товаров
-                top_matches = self._find_top_matches(
+                # ШАГ 1: Ищем с жёсткими ограничениями по ключевым словам
+                strict_matches = self._find_top_matches_with_keywords(
                     search_query=search_query,
-                    shop_products=filtered_shop_products,  # <-- ФИЛЬТРОВАННЫЕ
-                    target_category=target_category,
+                    seller_data=seller_data,
+                    target_category_num=target_category_num,
                     target_price=target_price,
-                    limit=1
+                    required_keywords=required_keywords,
+                    filtered_products=None,  # Без фильтрации по тегам
+                    limit=10
                 )
+                
+                logger.info(f"    [STEP 1] Strict search: found {len(strict_matches)} matches with required keywords")
+                if strict_matches:
+                    for i, m in enumerate(strict_matches[:3], 1):
+                        m_title = m["offer"].get("title", "")[:50]
+                        logger.info(f"      {i}. [{m['similarity']:.2f}] {m_title}...")
 
-                logger.info(f"    Found {len(top_matches)} matches in {shop_name}")
-
-                if top_matches:
-                    match = top_matches[0]
-                    matched_offer = match["offer"]
+                # ШАГ 2: Если мало результатов с ограничениями, добавляем без ограничений
+                final_matches = strict_matches.copy()
+                used_offer_ids = {m["offer_id"] for m in strict_matches}
+                
+                if len(strict_matches) < self.MIN_STRICT_ALTERNATIVES and required_keywords:
+                    remaining_needed = self.MIN_STRICT_ALTERNATIVES - len(strict_matches)
+                    logger.info(f"    [STEP 2] Relaxed search: need {remaining_needed} more (strict < {self.MIN_STRICT_ALTERNATIVES})")
                     
-                    # Проверяем, идентичен ли найденный оффер исходному
+                    # Ищем без ограничений по ключевым словам
+                    relaxed_matches = self._find_top_matches_with_keywords(
+                        search_query=search_query,
+                        seller_data=seller_data,
+                        target_category_num=target_category_num,
+                        target_price=target_price,
+                        required_keywords=set(),  # Без ограничений
+                        filtered_products=None,  # Без фильтрации по тегам
+                        limit=remaining_needed + len(strict_matches)  # Берём больше, чтобы отфильтровать дубликаты
+                    )
+                    
+                    logger.info(f"      Relaxed search returned {len(relaxed_matches)} candidates")
+                    
+                    # Добавляем только те, которых ещё нет
+                    added_relaxed = 0
+                    for match in relaxed_matches:
+                        if match["offer_id"] not in used_offer_ids:
+                            match["relaxed_match"] = True  # Помечаем как найденный без ограничений
+                            final_matches.append(match)
+                            used_offer_ids.add(match["offer_id"])
+                            added_relaxed += 1
+                            r_title = match["offer"].get("title", "")[:50]
+                            logger.info(f"      + [{match['similarity']:.2f}] {r_title}... (relaxed)")
+                            if len(final_matches) >= self.MIN_STRICT_ALTERNATIVES:
+                                break
+                    
+                    logger.info(f"    [STEP 2] Added {added_relaxed} relaxed matches, total: {len(final_matches)}")
+                elif not required_keywords:
+                    logger.info(f"    [STEP 2] Skipped: no required keywords in original product")
+                else:
+                    logger.info(f"    [STEP 2] Skipped: enough strict matches ({len(strict_matches)} >= {self.MIN_STRICT_ALTERNATIVES})")
+
+                # ШАГ 3: Выбор первой альтернативы
+                logger.info(f"    [STEP 3] Selecting first alternative (min similarity: {MINIMUM_ACCEPTABLE_SIMILARITY})")
+                
+                if final_matches and final_matches[0]["similarity"] >= MINIMUM_ACCEPTABLE_SIMILARITY:
+                    match = final_matches[0]
+                    matched_offer = match["offer"]
+                    matched_title = matched_offer.get("title", "")[:60]
+                    matched_price = matched_offer.get("price", "N/A")
+                    is_relaxed = match.get("relaxed_match", False)
+                    
                     is_identical = self._is_identical_offer(target, matched_offer)
+                    
+                    logger.info(f"    ✓ SELECTED: [{match['similarity']:.2f}] '{matched_title}...'")
+                    logger.info(f"      Price: {matched_price}, Identical: {is_identical}, Relaxed: {is_relaxed}")
                     
                     shop_matches.append({
                         "offer_number": 1,
@@ -158,23 +301,51 @@ class ShopSearchService:
                         "match_type": match["match_type"],
                         "is_identical": is_identical,
                         "is_duplicated": False,
-                        "matched_offer": matched_offer
+                        "matched_offer": matched_offer,
+                        "has_required_keywords": not is_relaxed
                     })
                     
-                    if is_identical:
-                        logger.info(f"    ✓ Identical offer found in {shop_name}")
-                else:
+                elif final_matches:
+                    # Найдены совпадения, но с низким score — дублируем товар
+                    best_match = final_matches[0]
+                    best_score = best_match["similarity"]
+                    rejected_title = best_match["offer"].get("title", "")[:50]
+                    
+                    logger.info(f"    ✗ REJECTED: [{best_score:.2f}] '{rejected_title}...'")
+                    logger.info(f"      Reason: similarity {best_score:.2f} < threshold {MINIMUM_ACCEPTABLE_SIMILARITY}")
+                    
+                    duplicated_offer = self._create_duplicated_offer(target, shop_name)
+                    logger.info(f"    ⚡ DUPLICATED: price {target_price} -> {duplicated_offer['price']}")
+                    
                     shop_matches.append({
                         "offer_number": 1,
                         "target_offer_id": target_id,
                         "target_title": target_title,
-                        "similarity": 1.0,  # Полное совпадение (это тот же товар)
+                        "similarity": 1.0,
                         "match_type": MatchType.EXACT_FULL,
                         "is_identical": True,
-                        "is_duplicated": True,  # Помечаем как дубликат
-                        "matched_offer": duplicated_offer
+                        "is_duplicated": True,
+                        "matched_offer": duplicated_offer,
+                        "has_required_keywords": True,
+                        "rejected_match_score": best_score
                     })
-                    logger.info(f"    ⚡ Duplicated offer created for {shop_name} (price: {duplicated_offer['price']})")
+                else:
+                    # Создаём дублированный оффер если ничего не найдено
+                    logger.info(f"    ✗ NO MATCHES found in category hierarchy")
+                    duplicated_offer = self._create_duplicated_offer(target, shop_name)
+                    logger.info(f"    ⚡ DUPLICATED: price {target_price} -> {duplicated_offer['price']}")
+                    
+                    shop_matches.append({
+                        "offer_number": 1,
+                        "target_offer_id": target_id,
+                        "target_title": target_title,
+                        "similarity": 1.0,
+                        "match_type": MatchType.EXACT_FULL,
+                        "is_identical": True,
+                        "is_duplicated": True,
+                        "matched_offer": duplicated_offer,
+                        "has_required_keywords": True
+                    })
 
             alternatives[shop_name] = shop_matches
             logger.info(f"  {shop_name}: {len(shop_matches)} alternatives found")
@@ -183,6 +354,161 @@ class ShopSearchService:
         logger.info(f"Total shops processed: {len(alternatives)}")
 
         return alternatives
+
+    def _find_top_matches_with_keywords(
+            self,
+            search_query: str,
+            seller_data: Dict[str, Any],
+            target_category_num: Optional[str],
+            target_price: Optional[float],
+            required_keywords: Set[str],
+            filtered_products: Optional[Dict[int, Dict[str, Any]]] = None,
+            limit: int = 5
+    ) -> List[Dict[str, Any]]:
+        """
+        Найти топ-N лучших совпадений с учётом обязательных ключевых слов.
+        
+        Args:
+            search_query: Поисковый запрос
+            seller_data: Данные магазина
+            target_category_num: Номер категории
+            target_price: Цена товара
+            required_keywords: Обязательные ключевые слова
+            filtered_products: Предварительно отфильтрованные товары (по тегам)
+            limit: Количество результатов
+            
+        Returns:
+            Список лучших совпадений
+        """
+        search_lower = search_query.lower()
+        min_threshold = FUZZY_THRESHOLDS['low'] / 100.0
+        shop_name = seller_data.get("name", "Unknown")
+        is_strict = bool(required_keywords)
+
+        logger.info(f"      [SEARCH] Shop: {shop_name}, Query: '{search_query[:40]}', Mode: {'strict' if is_strict else 'relaxed'}")
+        logger.info(f"        Category: {target_category_num}, Price: {target_price}, Min threshold: {min_threshold:.2f}")
+        if required_keywords:
+            logger.info(f"        Required keywords: {required_keywords}")
+
+        if not target_category_num or target_category_num == "None":
+            logger.info(f"        ✗ No category_num, skipping search")
+            return []
+
+        categories = seller_data.get("categories", {})
+        available_categories = list(categories.keys())[:5]
+        logger.info(f"        Available categories (first 5): {available_categories}")
+        
+        current_category = target_category_num
+        categories_checked = []
+        
+        while current_category:
+            category_products = categories.get(current_category, {})
+            products_before_filter = len(category_products)
+            
+            # Если есть предварительно отфильтрованные товары, пересекаем с категорией
+            if filtered_products is not None:
+                category_products = {
+                    oid: prod for oid, prod in category_products.items()
+                    if oid in filtered_products
+                }
+            
+            products_after_filter = len(category_products)
+            categories_checked.append(f"{current_category}({products_before_filter}->{products_after_filter})")
+            
+            if category_products:
+                logger.info(f"        Searching in category '{current_category}': {products_after_filter} products")
+                
+                matches = self._search_in_category_with_keywords(
+                    search_lower=search_lower,
+                    category_products=category_products,
+                    target_price=target_price,
+                    min_threshold=min_threshold,
+                    search_query=search_query,
+                    required_keywords=required_keywords
+                )
+                
+                if matches:
+                    matches.sort(key=lambda x: x["similarity"], reverse=True)
+                    top_matches = matches[:limit]
+                    
+                    logger.info(f"        ✓ Found {len(matches)} matches, returning top {len(top_matches)}")
+                    for i, m in enumerate(top_matches[:3], 1):
+                        m_title = m["offer"].get("title", "")[:45]
+                        logger.info(f"          {i}. [{m['similarity']:.2f}] {m_title}...")
+                    
+                    return top_matches
+                else:
+                    logger.info(f"        Category '{current_category}': 0 matches above threshold")
+            else:
+                logger.debug(f"        Category '{current_category}': not found or empty after filter")
+            
+            # Поднимаемся на уровень выше
+            current_category = self._get_parent_category(current_category)
+        
+        logger.info(f"        ✗ No matches in hierarchy: {' -> '.join(categories_checked)}")
+        return []
+
+    def _search_in_category_with_keywords(
+            self,
+            search_lower: str,
+            category_products: Dict[int, Dict[str, Any]],
+            target_price: Optional[float],
+            min_threshold: float,
+            search_query: str,
+            required_keywords: Set[str]
+    ) -> List[Dict[str, Any]]:
+        """
+        Поиск совпадений внутри категории с учётом обязательных ключевых слов.
+        """
+        matches = []
+        
+        for offer_id, product in category_products.items():
+            product_name = product.get("name", "")
+            product_clean = product.get("clean_name", "")
+
+            # Проверяем наличие обязательных ключевых слов
+            if required_keywords and not self._product_has_required_keywords(product_name, required_keywords):
+                continue
+
+            score_full = self._calculate_fuzzy_score(search_lower, product_name.lower())
+            score_clean = self._calculate_fuzzy_score(search_lower, product_clean.lower())
+            best_score = max(score_full, score_clean)
+
+            # Бонус за близость цены
+            price_bonus = 0.0
+            if target_price and target_price > 0:
+                product_price = product.get("price", 0)
+                if product_price > 0:
+                    price_diff = abs(target_price - product_price) / target_price
+                    if price_diff <= 0.3:
+                        price_bonus = 0.05 * (1 - price_diff / 0.3)
+
+            final_score = min(best_score + price_bonus, 1.0)
+
+            if final_score >= min_threshold:
+                match_type = self._determine_match_type(
+                    best_score, search_query, product_name, product_clean
+                )
+                offer_data = product.get("offer_data")
+                offer_payload = (
+                    offer_data
+                    if offer_data
+                    else offer_to_response({
+                        "offer_id": offer_id,
+                        "title": product_name,
+                        "price": product.get("price"),
+                        "category_name": product.get("category"),
+                        **(product.get("offer_data") or {}),
+                    })
+                )
+                matches.append({
+                    "offer_id": offer_id,
+                    "similarity": final_score,
+                    "match_type": match_type,
+                    "offer": offer_payload,
+                })
+        
+        return matches
 
     def _has_matching_tag(self, product: Dict[str, Any], target_tags: List[str]) -> bool:
         """
