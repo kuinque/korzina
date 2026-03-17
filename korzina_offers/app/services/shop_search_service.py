@@ -251,6 +251,36 @@ class ShopSearchService:
         # Fallback: лучший матч без учёта коридора
         best_overall = all_matches[0]
         if best_overall["similarity"] >= min_sim_fallback:
+            # Проверяем что цена не отличается более чем в N раз
+            max_price_ratio = CORRIDOR_SETTINGS.get('fallback_max_price_ratio', 2.0)
+            candidate_price = self._normalize_price(best_overall["offer"].get("price"))
+
+            if target_price and candidate_price and target_price > 0 and candidate_price > 0:
+                price_ratio = max(candidate_price, target_price) / min(candidate_price, target_price)
+
+                if price_ratio > max_price_ratio:
+                    logger.debug(
+                        f"    ✗ Fallback rejected: price ratio {price_ratio:.1f}x > {max_price_ratio}x"
+                    )
+                    return None
+
+            # НОВОЕ: Проверяем cross-category — если категория отличается, требуем выше similarity
+            min_cross_category = CORRIDOR_SETTINGS.get('min_similarity_cross_category', 0.7)
+            matched_category = best_overall["offer"].get("category_code", "")
+
+            if target_category_num and matched_category:
+                # Сравниваем родительские категории (без последнего уровня)
+                target_parent = target_category_num.rsplit('.', 1)[
+                    0] if '.' in target_category_num else target_category_num
+                matched_parent = matched_category.rsplit('.', 1)[0] if '.' in matched_category else matched_category
+
+                if target_parent != matched_parent and best_overall["similarity"] < min_cross_category:
+                    logger.debug(
+                        f"    ✗ Fallback rejected: cross-category ({target_parent} vs {matched_parent}) "
+                        f"with low similarity {best_overall['similarity']:.2f} < {min_cross_category}"
+                    )
+                    return None
+
             logger.debug(f"    → Fallback to best overall: sim={best_overall['similarity']:.2f}")
             return best_overall
 
