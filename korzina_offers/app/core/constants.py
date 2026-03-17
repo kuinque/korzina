@@ -177,4 +177,9 @@ CORRIDOR_SETTINGS = {
 
     # Минимальный порог similarity для fallback (без коридора)
     'min_similarity_fallback': 0.45,
+
+    # Максимальное отношение цен для fallback (2x = цена не более чем в 2 раза больше/меньше)
+    'fallback_max_price_ratio': 2.0,
+
+    'min_similarity_cross_category': 0.7,  # минимальный similarity если категория отличается
 }
